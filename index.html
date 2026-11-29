@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>রেডিও লগ · Radio Log</title>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--tx:#12202e;--mu:#5d6b79;--bd:#d3dae1;--ac:#12304a;--acx:#fff;--hot:#c77d00;--bar:#dde3e9;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d1b2a;--card:#14263a;--tx:#e6edf4;--mu:#93a4b5;--bd:#274058;--ac:#e8a317;--acx:#1a1200;--hot:#ffb62e;--bar:#1d3349;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0d1b2a;--card:#14263a;--tx:#e6edf4;--mu:#93a4b5;--bd:#274058;--ac:#e8a317;--acx:#1a1200;--hot:#ffb62e;--bar:#1d3349;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,"Noto Sans Bengali","Nirmala UI","Segoe UI",sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px}
+h1{font-size:1.3rem;margin:4px 0 14px}
+.panel,.it{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px;margin-bottom:12px}
+button{font:inherit;border:1px solid var(--bd);background:var(--card);color:var(--tx);border-radius:8px;padding:10px 14px;cursor:pointer}
+button.main{width:100%;background:var(--ac);color:var(--acx);border-color:var(--ac);font-weight:600;padding:14px}
+button:focus-visible,select:focus-visible,textarea:focus-visible,input:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+#st{margin:12px 0 8px;font-weight:600}
+#st.rec{color:var(--hot)}
+.meter{position:relative;height:14px;background:var(--bar);border-radius:7px;overflow:hidden}
+#lv{height:100%;width:0;background:var(--ac)}
+#st.rec~.meter #lv{background:var(--hot)}
+#tm{position:absolute;top:0;bottom:0;width:3px;background:var(--hot)}
+label{display:block;margin-top:12px;color:var(--mu);font-size:.9rem}
+input[type=range]{width:100%}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.row span,.hint{color:var(--mu);font-size:.9rem}
+audio{width:100%;margin:4px 0 8px}
+select,textarea{width:100%;font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px;margin-bottom:8px}
+.bar{display:flex;gap:8px;margin:16px 0 10px}
+.bar button{flex:1}
+.x,.tr{color:var(--mu);font-size:.9rem;padding:6px 10px}.tr{margin-right:8px}
+.x.arm{color:#b3261e;border-color:#b3261e}
+#ex{display:none}
+#ex textarea{height:160px;font-size:.8rem}
+#msg{color:#b3261e;margin:8px 0 0}
+</style>
+</head>
+<body>
+<main>
+<h1>রেডিও লগ · Radio Log</h1>
+<div class="panel">
+<button class="main" id="go">শুনতে শুরু করুন · Start listening</button>
+<div id="st">অপেক্ষা · Idle</div>
+<div class="meter"><div id="lv"></div><div id="tm"></div></div>
+<label for="sn">সংবেদনশীলতা · Sensitivity: <b id="sv"></b></label>
+<input type="range" id="sn" min="0" max="100" value="50">
+<div class="hint">Place the phone mic against the radio speaker. Raise sensitivity until the bar passes the marker only when someone speaks.</div>
+<label for="md">অন-ডিভাইস লিপি · On-device transcription</label>
+<select id="md"><option value="Xenova/whisper-small">Whisper small (better, slower)</option><option value="Xenova/whisper-base">Whisper base (faster, rougher)</option></select>
+<select id="tl" aria-label="Language"><option value="bengali">বাংলা</option><option value="hindi">हिन्दी</option><option value="english">English</option><option value="">Auto-detect</option></select>
+<label><input type="checkbox" id="at" checked> নতুন রেকর্ড নিজে লিখুন · Transcribe new clips automatically</label>
+<div class="hint" id="ms">The model downloads once and needs internet the first time. Audio never leaves the phone.</div>
+<div id="msg" role="alert"></div>
+</div>
+<div class="bar">
+<button id="eb">এক্সেলে কপি · Export</button>
+<span id="cn" class="hint" style="align-self:center">0</span>
+</div>
+<div class="panel" id="ex"><textarea id="et" readonly></textarea><button id="cp">কপি · Copy</button></div>
+<div id="list"></div>
+</main>
+<script>
+const $=s=>document.querySelector(s),SR=16000,HANG=1500,MAXS=180;
+let db,mem=[],mid=0;
+const p2=n=>String(n).padStart(2,'0');
+const fmt=t=>{const d=new Date(t);return p2(d.getDate())+'/'+p2(d.getMonth()+1)+'/'+d.getFullYear()+' '+p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds())};
+const tx=(m,f)=>new Promise((ok,no)=>{const t=db.transaction('clips',m),r=f(t.objectStore('clips'));t.oncomplete=()=>ok(r.result);t.onerror=()=>no(t.error)});
+async function put(c){if(!db){if(!c.id)c.id=++mid;const i=mem.findIndex(x=>x.id==c.id);i<0?mem.push(c):mem[i]=c;return c.id}return tx('readwrite',s=>s.put(c))}
+async function all(){return db?tx('readonly',s=>s.getAll()):mem.slice()}
+async function del(id){if(!db){mem=mem.filter(x=>x.id!=id);return}return tx('readwrite',s=>s.delete(id))}
+function msg(t){$('#msg').textContent=t}
+function sens(){let v=50;try{v=+localStorage.getItem('sens')||50}catch(e){}return v}
+const thr=()=>-70+(100-(+$('#sn').value))*0.4;
+function drawThr(){const t=thr();$('#tm').style.left=Math.max(0,Math.min(100,(t+80)/80*100))+'%';$('#sv').textContent=$('#sn').value}
+$('#sn').value=sens();drawThr();
+$('#sn').oninput=()=>{drawThr();try{localStorage.setItem('sens',$('#sn').value)}catch(e){}};
+
+let ctx,stream,proc,wake,ratio,pos=0,on=false,state='idle',buf=[],pre=[],last=0,startT=0,voiced=0,total=0;
+function ds(inp){const out=[],n=inp.length;while(pos<n){const i=Math.floor(pos),e=Math.min(n,Math.max(i+1,Math.floor(pos+ratio)));let a=0;for(let k=i;k<e;k++)a+=inp[k];out.push(a/(e-i));pos+=ratio}pos-=n;const o=new Int16Array(out.length);for(let i=0;i<out.length;i++)o[i]=Math.max(-1,Math.min(1,out[i]))*32767;return o}
+function wav(p){const h=new DataView(new ArrayBuffer(44)),w=(o,s)=>{for(let i=0;i<s.length;i++)h.setUint8(o+i,s.charCodeAt(i))};w(0,'RIFF');h.setUint32(4,36+p.length*2,true);w(8,'WAVEfmt ');h.setUint32(16,16,true);h.setUint16(20,1,true);h.setUint16(22,1,true);h.setUint32(24,SR,true);h.setUint32(28,SR*2,true);h.setUint16(32,2,true);h.setUint16(34,16,true);w(36,'data');h.setUint32(40,p.length*2,true);return new Blob([h,p],{type:'audio/wav'})}
+function setSt(){const s=$('#st');if(!on){s.textContent='অপেক্ষা · Idle';s.className=''}else if(state==='rec'){s.textContent='রেকর্ড হচ্ছে · Recording';s.className='rec'}else{s.textContent='শুনছে · Listening';s.className=''}}
+async function finish(){const parts=buf,v=voiced,st=startT;buf=[];pre=[];state='idle';total=0;setSt();if(v<0.4)return;let n=0;parts.forEach(p=>n+=p.length);const pcm=new Int16Array(n);let o=0;parts.forEach(p=>{pcm.set(p,o);o+=p.length});const c={start:st,dur:n/SR,blob:wav(pcm),note:'',lang:''};try{c.id=await put(c)}catch(e){msg('Could not save this clip: '+e.message);return}const j=addItem(c,true);count();if($('#at').checked)enq(j)}
+function onAudio(e){const inp=e.inputBuffer.getChannelData(0);let s=0;for(let i=0;i<inp.length;i++)s+=inp[i]*inp[i];const db_=20*Math.log10(Math.sqrt(s/inp.length)+1e-9);$('#lv').style.width=Math.max(0,Math.min(100,(db_+80)/80*100))+'%';const now=performance.now(),ch=ds(inp),dt=inp.length/ctx.sampleRate;
+if(state==='idle'){pre.push(ch);if(pre.length>5)pre.shift();if(db_>thr()){state='rec';buf=pre.slice();pre=[];startT=Date.now();last=now;voiced=dt;total=buf.length;setSt()}}
+else{buf.push(ch);total++;if(db_>thr()){last=now;voiced+=dt}if(now-last>HANG||total*inp.length/ctx.sampleRate>MAXS)finish()}}
+async function start(){msg('');try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:true,channelCount:1}})}catch(e){msg('মাইক্রোফোন চালু হয়নি · Microphone is blocked. Open this page directly in Chrome or Safari and allow the microphone.');return}
+ctx=new(window.AudioContext||window.webkitAudioContext)();await ctx.resume();ratio=ctx.sampleRate/SR;pos=0;
+const src=ctx.createMediaStreamSource(stream),z=ctx.createGain();z.gain.value=0;proc=ctx.createScriptProcessor(2048,1,1);proc.onaudioprocess=onAudio;src.connect(proc);proc.connect(z);z.connect(ctx.destination);
+try{wake=await navigator.wakeLock.request('screen')}catch(e){}
+on=true;state='idle';if($('#at').checked)boot();$('#go').textContent='বন্ধ করুন · Stop listening';setSt()}
+async function stop(){if(state==='rec')await finish();on=false;try{proc.disconnect();stream.getTracks().forEach(t=>t.stop());await ctx.close()}catch(e){}try{wake&&wake.release()}catch(e){}$('#lv').style.width='0';$('#go').textContent='শুনতে শুরু করুন · Start listening';setSt()}
+$('#go').onclick=()=>on?stop():start();
+document.addEventListener('visibilitychange',async()=>{if(on&&document.visibilityState==='visible'){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}});
+
+function addItem(c,top){const d=document.createElement('div');d.className='it';const u=URL.createObjectURL(c.blob);
+d.innerHTML='<div class="row"><b>'+fmt(c.start)+'</b><span>'+c.dur.toFixed(1)+' s</span></div><audio controls preload="none"></audio><select aria-label="ভাষা · Language"><option value="">ভাষা · Language</option><option value="bn">বাংলা</option><option value="hi">हिन्दी</option><option value="en">English</option></select><textarea rows="2" placeholder="লিপি / নোট · Transcript / note"></textarea><button class="tr">লিখুন · Transcribe</button><button class="x">মুছুন · Delete</button>';
+const a=d.querySelector('audio'),sl=d.querySelector('select'),ta=d.querySelector('textarea'),bx=d.querySelector('.x');a.src=u;sl.value=c.lang||'';ta.value=c.note||'';
+const sv=()=>{c.lang=sl.value;c.note=ta.value;put(c).catch(()=>{})};sl.onchange=sv;ta.onchange=sv;
+bx.onclick=async()=>{if(!bx.classList.contains('arm')){bx.classList.add('arm');bx.textContent='আবার চাপুন · Tap again to delete';setTimeout(()=>{bx.classList.remove('arm');bx.textContent='মুছুন · Delete'},3000);return}await del(c.id);URL.revokeObjectURL(u);d.remove();count()};
+const tb=d.querySelector('.tr');tb.onclick=()=>enq({c,b:tb,ta});const l=$('#list');top?l.prepend(d):l.append(d);return{c,b:tb,ta}}
+async function count(){$('#cn').textContent=(await all()).length+' টি রেকর্ড · clips'}
+$('#eb').onclick=async()=>{const r=(await all()).sort((a,b)=>a.start-b.start),L={bn:'Bengali',hi:'Hindi',en:'English'};$('#et').value=['No\tDate-Time\tSeconds\tLanguage\tNote'].concat(r.map((c,i)=>[i+1,fmt(c.start),c.dur.toFixed(1),L[c.lang]||'',(c.note||'').replace(/[\t\r\n]+/g,' ')].join('\t'))).join('\n');$('#ex').style.display='block'};
+$('#cp').onclick=async()=>{const t=$('#et');t.select();try{await navigator.clipboard.writeText(t.value)}catch(e){document.execCommand('copy')}};
+
+const WK=`import {pipeline} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.0';
+let asr;
+self.onmessage=async e=>{const m=e.data;
+try{
+if(m.type==='load'){asr=await pipeline('automatic-speech-recognition',m.model,{device:'wasm',dtype:'q8',progress_callback:p=>self.postMessage({type:'prog',p})});self.postMessage({type:'ready'})}
+else{const o=await asr(m.audio,{language:m.lang||null,task:'transcribe',chunk_length_s:30,return_timestamps:false});self.postMessage({type:'done',id:m.id,text:o.text})}
+}catch(err){self.postMessage({type:'err',id:m.id,msg:String(err&&err.message||err)})}};`;
+let W=null,wready=false,pend={},qq=[],busyT=false,jid=0;
+function failAll(t){Object.keys(pend).forEach(k=>{pend[k].no(t);delete pend[k]})}
+function boot(){if(W)return;const md=$('#md').value;
+W=new Worker(URL.createObjectURL(new Blob([WK],{type:'text/javascript'})),{type:'module'});
+W.onmessage=e=>{const m=e.data;
+if(m.type==='prog'){if(m.p&&m.p.status==='progress')$('#ms').textContent='মডেল ডাউনলোড · Downloading model '+Math.round(m.p.progress||0)+'%'}
+else if(m.type==='ready'){wready=true;$('#ms').textContent='মডেল প্রস্তুত · Model ready';next()}
+else if(m.type==='done'){const f=pend[m.id];delete pend[m.id];f&&f.ok(m.text)}
+else if(m.type==='err'){if(m.id&&pend[m.id]){pend[m.id].no(m.msg);delete pend[m.id]}else{$('#ms').textContent='Model could not load: '+m.msg;W=null;failQ()}}};
+W.onerror=e=>{$('#ms').textContent='Model worker failed to start. Check internet and use Chrome.';failAll('worker error');W=null;wready=false;failQ()};
+W.postMessage({type:'load',model:md});$('#ms').textContent='মডেল লোড হচ্ছে · Loading model…'}
+function failQ(){qq.splice(0).forEach(j=>{j.b.disabled=false;j.b.textContent='লিখুন · Transcribe'})}
+function enq(j){if(j.b.disabled)return;j.b.disabled=true;j.b.textContent='সারিতে · Queued';qq.push(j);boot();next()}
+async function pcm(b){const ab=await b.arrayBuffer(),i=new Int16Array(ab,44),f=new Float32Array(i.length);for(let k=0;k<i.length;k++)f[k]=i[k]/32768;return f}
+async function next(){if(!wready||busyT||!qq.length)return;busyT=true;const j=qq.shift();j.b.textContent='লিখছে · Transcribing…';
+try{const a=await pcm(j.c.blob),id=++jid;const t=await new Promise((ok,no)=>{pend[id]={ok,no};W.postMessage({type:'run',id,audio:a,lang:$('#tl').value},[a.buffer])});
+j.ta.value=(j.ta.value?j.ta.value+'\n':'')+t.trim();j.c.note=j.ta.value;put(j.c).catch(()=>{});j.b.textContent='আবার লিখুন · Transcribe again'}
+catch(err){j.b.textContent='ব্যর্থ, আবার চাপুন · Failed, tap to retry';msg('Transcription failed: '+err)}
+j.b.disabled=false;busyT=false;next()}
+(async()=>{try{db=await new Promise((ok,no)=>{const r=indexedDB.open('radiolog',1);r.onupgradeneeded=()=>r.result.createObjectStore('clips',{keyPath:'id',autoIncrement:true});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}catch(e){db=null;msg('Storage is unavailable here, so clips are kept only until you close this page.')}
+const r=(await all()).sort((a,b)=>b.start-a.start).slice(0,100);r.forEach(c=>addItem(c,false));count()})();
+</script>
+</body>
+</html>
