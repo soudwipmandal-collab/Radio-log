@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Capture 3D</title>
+<style>
+:root{--bg:#f2f3f7;--fg:#14161c;--panel:rgba(255,255,255,.85);--accent:#4f46e5;--line:#d5d8e2;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1016;--fg:#eceef5;--panel:rgba(26,29,40,.85);--accent:#8b83ff;--line:#2d3142;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1016;--fg:#eceef5;--panel:rgba(26,29,40,.85);--accent:#8b83ff;--line:#2d3142;color-scheme:dark}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+#stage{position:absolute;inset:0;touch-action:none}
+canvas{display:block;width:100%;height:100%}
+.bar{position:absolute;left:10px;right:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:14px;padding:8px 10px}
+#top{top:calc(env(safe-area-inset-top,0px) + 8px)}
+#bot{bottom:calc(env(safe-area-inset-bottom,0px) + 8px);flex-direction:column;align-items:stretch}
+button{font:inherit;font-size:14px;padding:9px 14px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--fg);cursor:pointer}
+button.p{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
+label{font-size:12px;display:flex;align-items:center;gap:6px}
+input[type=range]{width:110px;accent-color:var(--accent)}
+#msg{font-size:12px;opacity:.75;flex:1;min-width:100%}
+#gal{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+#gal img{height:56px;border-radius:8px;border:1px solid var(--line);flex:none}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .35s}
+#big{position:absolute;inset:0;background:rgba(0,0,0,.85);display:none;align-items:center;justify-content:center;z-index:5}
+#big img{max-width:94%;max-height:86%;border-radius:10px}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="flash"></div>
+<div id="big"><img alt="Snapshot"></div>
+<div class="bar" id="top">
+  <button class="p" id="bScreen">Capture screen</button>
+  <button id="bCam">Camera</button>
+  <button id="bStop">Stop</button>
+  <label>Depth <input type="range" id="depth" min="0" max="1.2" step="0.01" value="0.5"></label>
+  <label>Spin <input type="checkbox" id="spin"></label>
+  <div id="msg">Drag to rotate · scroll/pinch-less: use wheel to zoom. Start a capture to see it in 3D.</div>
+</div>
+<div class="bar" id="bot">
+  <div style="display:flex;gap:8px"><button class="p" id="bShot" style="flex:1">📸 Snapshot 3D view</button><button id="bReset">Reset view</button></div>
+  <div id="gal"></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+  var stage=document.getElementById('stage'), msg=document.getElementById('msg');
+  var renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true,alpha:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+  stage.appendChild(renderer.domElement);
+  var scene=new THREE.Scene();
+  var cam=new THREE.PerspectiveCamera(45,1,.1,100); cam.position.set(0,0,6.5);
+
+  // placeholder texture
+  var pc=document.createElement('canvas'); pc.width=640; pc.height=360;
+  var g=pc.getContext('2d'), gr=g.createLinearGradient(0,0,640,360);
+  gr.addColorStop(0,'#4f46e5'); gr.addColorStop(1,'#06b6d4'); g.fillStyle=gr; g.fillRect(0,0,640,360);
+  g.fillStyle='#fff'; g.font='600 34px system-ui,sans-serif'; g.textAlign='center'; g.fillText('Your capture appears here',320,190);
+  var ph=new THREE.CanvasTexture(pc);
+
+  var uniforms={map:{value:ph},depth:{value:.5}};
+  var mat=new THREE.ShaderMaterial({uniforms:uniforms,side:THREE.DoubleSide,
+    vertexShader:'varying vec2 vUv;varying float vL;uniform sampler2D map;uniform float depth;void main(){vUv=uv;vec3 c=texture2D(map,uv).rgb;vL=dot(c,vec3(.299,.587,.114));vec3 p=position;p.z+=vL*depth;gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}',
+    fragmentShader:'varying vec2 vUv;varying float vL;uniform sampler2D map;void main(){vec3 c=texture2D(map,vUv).rgb;gl_FragColor=vec4(c*(.82+.3*vL),1.);}'});
+  var W=4.4, mesh=new THREE.Mesh(new THREE.PlaneGeometry(W,W*9/16,200,112),mat);
+  scene.add(mesh);
+
+  var video=document.createElement('video'); video.muted=true; video.playsInline=true;
+  var vtex=null, stream=null;
+
+  function size(){var w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h);cam.aspect=w/h;cam.position.z=Math.max(6.5,(w<h?7.5/ (w/h)*.62:6.5));cam.updateProjectionMatrix();}
+  addEventListener('resize',size); size();
+
+  function stop(){ if(stream){stream.getTracks().forEach(function(t){t.stop();});stream=null;}
+    video.srcObject=null; uniforms.map.value=ph; if(vtex){vtex.dispose();vtex=null;} }
+  function use(s,label){
+    stop(); stream=s; video.srcObject=s;
+    s.getVideoTracks()[0].addEventListener('ended',function(){stop();msg.textContent='Capture ended.';});
+    video.onloadedmetadata=function(){
+      var r=video.videoHeight/video.videoWidth; mesh.geometry.dispose();
+      mesh.geometry=new THREE.PlaneGeometry(W,W*r,200,Math.max(40,Math.round(200*r)));
+      video.play(); vtex=new THREE.VideoTexture(video); vtex.minFilter=THREE.LinearFilter; vtex.generateMipmaps=false;
+      uniforms.map.value=vtex; msg.textContent=label+' live in 3D. Drag to rotate.';
+    };
+  }
+  document.getElementById('bScreen').onclick=async function(){
+    try{
+      if(!navigator.mediaDevices||!navigator.mediaDevices.getDisplayMedia) throw new Error('Screen capture isn’t supported in this browser (most phones). Try Camera, or open on desktop.');
+      use(await navigator.mediaDevices.getDisplayMedia({video:true,audio:false}),'Screen');
+    }catch(e){msg.textContent=e.message||'Screen capture was cancelled or blocked.';}
+  };
+  document.getElementById('bCam').onclick=async function(){
+    try{ use(await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false}),'Camera'); }
+    catch(e){msg.textContent='Camera unavailable or permission denied.';}
+  };
+  document.getElementById('bStop').onclick=function(){stop();msg.textContent='Stopped.';};
+  document.getElementById('depth').oninput=function(e){uniforms.depth.value=+e.target.value;};
+
+  // orbit by dragging
+  var drag=null, rx=0, ry=0;
+  stage.addEventListener('pointerdown',function(e){drag={x:e.clientX,y:e.clientY};stage.setPointerCapture(e.pointerId);});
+  stage.addEventListener('pointermove',function(e){if(!drag)return;ry+=(e.clientX-drag.x)*.008;rx+=(e.clientY-drag.y)*.008;rx=Math.max(-1.4,Math.min(1.4,rx));drag={x:e.clientX,y:e.clientY};});
+  stage.addEventListener('pointerup',function(){drag=null;});
+  stage.addEventListener('wheel',function(e){e.preventDefault();cam.position.z=Math.max(2.5,Math.min(14,cam.position.z+e.deltaY*.005));},{passive:false});
+  document.getElementById('bReset').onclick=function(){rx=ry=0;size();};
+
+  var spin=document.getElementById('spin');
+  (function loop(){requestAnimationFrame(loop); if(spin.checked&&!drag)ry+=.006; mesh.rotation.set(rx,ry,0); renderer.render(scene,cam);})();
+
+  // snapshot
+  var big=document.getElementById('big');
+  big.onclick=function(){big.style.display='none';};
+  document.getElementById('bShot').onclick=function(){
+    renderer.render(scene,cam);
+    var url=renderer.domElement.toDataURL('image/png');
+    var fl=document.getElementById('flash'); fl.style.opacity=.8; setTimeout(function(){fl.style.opacity=0;},80);
+    var im=document.createElement('img'); im.src=url; im.alt='Snapshot';
+    im.onclick=function(){big.querySelector('img').src=url;big.style.display='flex';};
+    var gal=document.getElementById('gal'); gal.insertBefore(im,gal.firstChild);
+    msg.textContent='Snapshot added. Tap a thumbnail, then long-press the image to save.';
+  };
+})();
+</script>
+</body>
+</html>
